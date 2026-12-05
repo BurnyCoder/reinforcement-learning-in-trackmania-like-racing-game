@@ -10,8 +10,10 @@ and results section, so the three always say the same thing.
 
 from __future__ import annotations
 
-from .analysis import GROUP_NAMES
-from .tables import ci, pct
+from collections import Counter
+
+from .analysis import GROUP_NAMES, PHASE_LABELS
+from .tables import ci, ci_points, pct, verdict
 
 
 def _seeds(n: int) -> str:
@@ -130,4 +132,115 @@ def preliminary_hypotheses(an) -> list[str]:
     if an.outstanding:
         caveat += f" {_not_done(an)}: " + "; ".join(an.outstanding) + "."
     out.append(caveat)
+    return out
+
+
+# ----------------------------------------------------------------------------- README: highlights, comparisons, to-do
+def _range(xs: list[float]) -> str:
+    """'a to b' for a list of shares (or the single value)."""
+    lo, hi = min(xs), max(xs)
+    return pct(lo) if lo == hi else f"{pct(lo)} to {pct(hi)}"
+
+
+def highlights(an) -> tuple[list[str], list[str], str]:
+    """The README's top summary: (what works, what does not work, caveat), each sentence filled from the analysis.
+
+    Positive and negative results side by side, so the top of the README shows both; every line appears only when
+    its numbers exist. The caveat says how preliminary the numbers are.
+    """
+    works, fails = [], []
+    s = an.primary_set
+    g = an.summary("generalist", s) if s else None
+    if not g:
+        return works, fails, "No trained agent has test results yet."
+    works.append(f"On {_set_phrase(s, g['n_tracks'])} the generalist finished {pct(g['finish'])} (95 % CI {pct(g['finish_lo'])} "
+                 f"to {pct(g['finish_hi'])}) with a success-weighted speed (SWS) of {ci(g['sws'], g['sws_lo'], g['sws_hi'])}; the "
+                 "scripted driver scores 1.0 by construction."
+                 + (f" Where it finishes, it needs {g['time_ratio_finished']:.2f} times the scripted driver's time."
+                    if g["time_ratio_finished"] == g["time_ratio_finished"] else ""))
+    camp = an.summary("generalist", "campaign")
+    gaps = [t["generalist_slower_pct"] for t in an.specialists if t.get("generalist_slower_pct") == t.get("generalist_slower_pct")
+            and t.get("generalist_slower_pct") is not None]
+    if camp:
+        n = camp["n_tracks"]
+        done = f"all {n}" if camp["finish"] == 1.0 else f"{pct(camp['finish'])} of the {n}"
+        works.append(f"Zero-shot, it finished {done} hand-made campaign tracks, which no generalist trains on"
+                     + (f"; it was {min(gaps):.1f} % to {max(gaps):.1f} % slower than the specialist trained on each of them "
+                        "(one run each)." if gaps else "."))
+    gap = next((p.get("gap") for p in an.size_curve if p["key"] == "generalist" and p.get("gap")), None)
+    tr = an.summary("generalist", gap["own_set"]) if gap else None
+    if tr and abs(gap["estimate"]) < 0.1:
+        works.append(f"Its SWS on {tr['n_tracks']:,} of its own training tracks ({tr['sws']:.3f}) and on the unseen test tracks "
+                     f"({g['sws']:.3f}) differ by {ci(gap['estimate'], gap['lo'], gap['hi'])}, less than the 0.1 SWS margin of "
+                     "the preregistered H2 and H3, so there is no sign that it only memorised its training tracks.")
+    tight = ((an.feature_rates or {}).get("oor_variants") or {}).get("generalist", {})
+    if "long_jumps" in tight:
+        v = tight["long_jumps"]
+        works.append(f"On out-of-range tracks with longer jumps than in training it finished {pct(v['rate'])} "
+                     f"(95 % CI {pct(v['lo'])} to {pct(v['hi'])}, {v['n_tracks']} tracks).")
+    for h in an.hypotheses:
+        if h["tested"] or h["estimate"] != h["estimate"] or h["id"] == "H1":
+            continue
+        line = (f"Preliminary {h['id']}, {h['statement'][:1].lower() + h['statement'][1:]}: SWS difference "
+                f"{ci(h['estimate'], h['lo'], h['hi'])} on the same tracks, against a margin of {h['threshold']}.")
+        (works if h["lo"] > h["threshold"] else fails if h["hi"] < h["threshold"] else []).append(line)
+    if g["n_unfinished"]:
+        fails.append(f"It did not finish {pct(1 - g['finish'])} of the unseen test tracks; {pct(g['fell_share_unfinished'])} of the "
+                     "runs it did not finish ended by falling off the road.")
+    if "tight_turns" in tight:
+        v = tight["tight_turns"]
+        fails.append(f"On out-of-range tracks with tighter turns than any training track it finished only {pct(v['rate'])} "
+                     f"(95 % CI {pct(v['lo'])} to {pct(v['hi'])}, {v['n_tracks']} tracks), against {pct(g['finish'])} on the test tracks.")
+    one = an.summary("size-1", s)
+    if one:
+        fails.append(f"Trained on a single generated track instead of the whole pool, the same recipe finished {pct(one['finish'])} "
+                     f"of the unseen test tracks ({_seeds(one['n_seeds'])}), against {pct(g['finish'])} for the generalist.")
+    spec = {k: [an.summary(c["key"], s)["finish"] for c in an.configs if c["experiment"] == k and not c["pilot"]
+                and an.summary(c["key"], s)] for k in ("specialist", "specialist-finetune")}
+    if spec["specialist"]:
+        fails.append(f"Specialists trained on one hand-made track each finished {_range(spec['specialist'])} of the unseen test tracks "
+                     f"({len(spec['specialist'])} runs).")
+    if spec["specialist-finetune"]:
+        fails.append(f"Fine-tuning the generalist on one hand-made track lowered its finish rate on the unseen test tracks from "
+                     f"{pct(g['finish'])} to {_range(spec['specialist-finetune'])} ({len(spec['specialist-finetune'])} runs).")
+    trained = [an.summary(c["key"], s)["n_seeds"] for c in an.configs if not c["key"].startswith("baseline-") and an.summary(c["key"], s)]
+    seeds = (f"{_seeds(max(trained))} per trained configuration" if min(trained) == max(trained)
+             else f"{min(trained)} to {max(trained)} seeds per trained configuration")
+    caveat = (f"Preliminary: {seeds}, so the intervals reflect only which tracks were sampled, not seed-to-seed variation; the "
+              "preregistered tests of H1-H3 have not run yet."
+              + (f" Training was paused on {an.paused['date']}." if an.paused else ""))
+    return works, fails, caveat
+
+
+def comparisons_plain(an) -> list[str]:
+    """One plain-language sentence per comparison in ``an.cross_checks``: where the generalist is better or worse."""
+    word = {"better": "higher", "worse": "lower", "no detectable difference": None}
+    out = []
+    for c in an.cross_checks:
+        v_s = verdict(c["sws_diff"], c["sws_diff_lo"], c["sws_diff_hi"])
+        v_f = verdict(c["finish_diff"], c["finish_diff_lo"], c["finish_diff_hi"])
+        if v_s not in word or v_f not in word:
+            continue
+        sws = (f"{word[v_s]} SWS" if word[v_s] else "no detectable SWS difference") + \
+              f" ({ci(c['sws_diff'], c['sws_diff_lo'], c['sws_diff_hi'])})"
+        fin = ({"better": "finishes more tracks", "worse": "finishes fewer tracks"}.get(v_f, "no detectable difference in finish rate")
+               + f" ({ci_points(c['finish_diff'], c['finish_diff_lo'], c['finish_diff_hi'])})")
+        r = c["time_ratio_both_finished"]
+        time = (f"; on the {c['n_both_finished']:,} tracks both finish it needs {r:.2f} times the {_lc(c['label_b'])}'s time"
+                if r == r else "")
+        out.append(f"Against the {_lc(c['label_b'])}: {sws}, {fin}{time}.")
+    return out
+
+
+def todo(res, an) -> list[str]:
+    """README to-do: one unchecked item per phase of the run matrix that is not finished, with what is left to run."""
+    out = []
+    for ph, label in PHASE_LABELS.items():
+        d = an.status_counts.get(ph)
+        if not d or d.get("evaluated", 0) == sum(d.values()):
+            continue
+        left = Counter(r["label"] for r in res.runs + res.queued if r.get("phase") == ph and r["status"] != "evaluated")
+        what = ", ".join(f"{k} × {n}" if n > 1 else k for k, n in left.items())
+        out.append(f"- [ ] {label[:1].upper()}{label[1:]}: {d.get('evaluated', 0)} of {sum(d.values())} runs evaluated"
+                   + (f"; still to run: {what}." if what else "."))
     return out

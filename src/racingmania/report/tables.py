@@ -166,18 +166,44 @@ def hypothesis_table(an, compact: bool = False) -> str:
     return md_table(heads, rows)
 
 
+def ci_points(est, lo, hi, digits: int = 1) -> str:
+    """A difference of two shares in percentage points, with its interval."""
+    if est is None or (isinstance(est, float) and math.isnan(est)):
+        return NA
+    return f"{100 * est:+.{digits}f} [{100 * lo:+.{digits}f}, {100 * hi:+.{digits}f}] points"
+
+
+def verdict(est, lo, hi) -> str:
+    """'better' / 'worse' when a paired difference's 95 % interval excludes 0, else 'no detectable difference'."""
+    if lo != lo or hi != hi:
+        return NA
+    return "better" if lo > 0 else ("worse" if hi < 0 else "no detectable difference")
+
+
 def cross_check_table(an) -> str:
-    rows = [[c["label_b"], c["set"], f"{c['seeds_a']} / {c['seeds_b']}", num(c["iqm_a"]), num(c["iqm_b"]),
-             num(c["prob_improvement"]), num(c["time_ratio_both_finished"]), num(c["n_both_finished"])]
+    """Side by side: the generalist against each other driver on the same tracks (analysis.cross_checks)."""
+    rows = [[c["label_b"], f"{c['seeds_a']} / {c['seeds_b']}", ci(c["sws_diff"], c["sws_diff_lo"], c["sws_diff_hi"]),
+             verdict(c["sws_diff"], c["sws_diff_lo"], c["sws_diff_hi"]),
+             ci_points(c["finish_diff"], c["finish_diff_lo"], c["finish_diff_hi"]),
+             verdict(c["finish_diff"], c["finish_diff_lo"], c["finish_diff_hi"]),
+             num(c["time_ratio_both_finished"]), num(c["n_both_finished"]), num(c["iqm_a"]), num(c["iqm_b"]),
+             num(c["prob_improvement"])]
             for c in an.cross_checks]
-    table = md_table(["Generalist vs", "Set", "Seeds (generalist / other)", "IQM generalist", "IQM other",
-                      "P(generalist > other)", "Time ratio where both finish", "Tracks both finish"], rows)
+    table = md_table(["Generalist vs", "Seeds (generalist / other)", "SWS difference [95 % CI]", "Generalist's SWS is",
+                      "Finish-rate difference [95 % CI]", "Generalist's finish rate is", "Time ratio where both finish",
+                      "Tracks both finish", "IQM generalist", "IQM other", "P(generalist > other)"], rows)
+    if rows:
+        table += (f"\n\nAll on the {an.cross_checks[0]['set']} set, paired on the same tracks: differences are generalist minus "
+                  "the other driver, with 95 % two-level bootstrap intervals (one track resample shared by both); "
+                  "\"better\" or \"worse\" means the interval excludes 0 (with one seed on a side, the interval reflects only which "
+                  "tracks were sampled). Time ratio: generalist time / other time, averaged "
+                  "over the tracks both finish (below 1 = the generalist is faster).")
     if rows and any(c["seeds_a"] == 1 or c["seeds_b"] == 1 for c in an.cross_checks):
         # With one run per agent each per-track Mann-Whitney share is 0, 1/2 or 1, so the average over tracks is a
         # per-track win share (a sign-test statistic), not a comparison across independent training runs.
         table += ("\n\nWith one seed on either side, P(generalist > other) is close to the share of tracks on which the "
                   "generalist scores higher (ties, mostly tracks neither finishes, count one half); it says nothing about "
-                  "seed-to-seed variation. Time ratio: generalist time / other time, averaged over the tracks both finish.")
+                  "seed-to-seed variation.")
     return table
 
 

@@ -141,9 +141,19 @@ def built(tmp_path_factory):
     results, out = root / "results", root / "out"
     make_fixture(results)
     out.mkdir()
-    (out / "README.md").write_text("# Project\n\nIntro.\n\n<!-- RESULTS:START -->\nold\n<!-- RESULTS:END -->\n\nMore.\n", encoding="utf-8")
+    (out / "README.md").write_text(README_FIXTURE, encoding="utf-8")
     summary = build.build_all(results_dir=results, out_root=out, pdf=False)
     return results, out, summary
+
+
+# A README with the three generated blocks (render.README_BLOCKS) between hand-written text.
+README_FIXTURE = ("# Project\n\nIntro.\n\n<!-- HIGHLIGHTS:START -->\nold\n<!-- HIGHLIGHTS:END -->\n\nMiddle.\n\n"
+                  "<!-- RESULTS:START -->\nold\n<!-- RESULTS:END -->\n\nTo do:\n\n<!-- TODO:START -->\nold\n<!-- TODO:END -->\n\nMore.\n")
+
+
+def _block(readme: str, name: str) -> str:
+    """Text between a README block's START and END markers."""
+    return readme.split(f"<!-- {name}:START -->")[1].split(f"<!-- {name}:END -->")[0]
 
 
 def test_all_outputs_exist(built):
@@ -151,8 +161,12 @@ def test_all_outputs_exist(built):
     for rel in ["reports/summary.md", "reports/readme_results.md", "paper/paper.md", "web/assets/data/results.json",
                 "reports/figures/sws_by_method.png", "reports/figures/sws_by_method.svg", "reports/figures/curves_generalist.png",
                 "reports/figures/training_set_size.png", "reports/figures/finish_by_feature.png",
-                "reports/figures/specialists_campaign.png", "reports/figures/seed_spread.png"]:
+                "reports/figures/specialists_campaign.png", "reports/figures/seed_spread.png",
+                "reports/figures/summary_social.png", "reports/figures/summary_poster.png"]:
         assert (out / rel).exists(), rel
+    # The two one-picture summaries are composites of raster figures: PNG only.
+    assert not (out / "reports/figures/summary_social.svg").exists() and not (out / "reports/figures/summary_poster.svg").exists()
+    assert not (out / "reports/figures/io_example.png").exists()  # no demo file in the fixture
     assert len(list((out / "reports" / "experiments").glob("*.md"))) == 12
     assert (results / "HF_DATASET_CARD.md").read_text(encoding="utf-8").startswith("---\nlicense: mit")
     paper = (out / "paper" / "paper.md").read_text(encoding="utf-8")
@@ -176,6 +190,88 @@ def test_readme_block_numbers_match_csvs(built):
     scripted = next(l for l in block.splitlines() if l.startswith("| Scripted driver |"))
     assert "1.000 [1.000, 1.000]" in scripted  # the reference scores exactly 1 by construction
     assert f"finished {100 * fin:.1f} % of the 60 unseen test tracks" in block
+
+
+def test_three_readme_blocks_are_spliced(built):
+    """HIGHLIGHTS, RESULTS and TODO are all rewritten; the hand-written text around them is left as it was."""
+    _, out, summary = built
+    readme = (out / "README.md").read_text(encoding="utf-8")
+    for name in ("HIGHLIGHTS", "RESULTS", "TODO"):
+        assert "old" not in _block(readme, name) and _block(readme, name).strip(), name
+    for text in ("# Project\n\nIntro.\n\n", "\n\nMiddle.\n\n", "\n\nTo do:\n\n", "\n\nMore.\n"):
+        assert text in readme
+    assert summary["readme_spliced"] == {"HIGHLIGHTS": True, "RESULTS": True, "TODO": True}
+    todo = _block(readme, "TODO")
+    assert todo.strip().startswith("- [ ]") and "Seed sensitivity (phase 6)" in todo
+
+
+def test_splice_skips_absent_markers(tmp_path):
+    from racingmania.report.render import splice_readme
+    p = tmp_path / "README.md"
+    p.write_text("a\n<!-- TODO:START -->\nx\n<!-- TODO:END -->\nb\n", encoding="utf-8")
+    assert splice_readme(p, {"TODO": "- [ ] y", "RESULTS": "z"}) == {"TODO": True, "RESULTS": False}
+    assert p.read_text(encoding="utf-8") == "a\n<!-- TODO:START -->\n- [ ] y\n<!-- TODO:END -->\nb\n"
+    assert splice_readme(tmp_path / "missing.md", {"TODO": "y"}) == {"TODO": False}
+
+
+def test_highlights_numbers_match_csvs(built):
+    results, out, _ = built
+    hl = _block((out / "README.md").read_text(encoding="utf-8"), "HIGHLIGHTS")
+    assert "**What works**" in hl and "**What does not work**" in hl
+    fin = np.mean([_csv_mean(results / f"generalist/seed{k}/eval_test.csv", "finished") for k in (1, 2)])
+    sws = np.mean([_csv_mean(results / f"generalist/seed{k}/eval_test.csv", "score") for k in (1, 2)])
+    assert f"{100 * fin:.1f} %" in hl and f"{sws:.3f} [" in hl
+    assert f"{100 * _csv_mean(results / 'size-1/seed1/eval_test.csv', 'finished'):.1f} %" in hl
+    assert "100.0 % of the runs it did not finish ended by falling" in hl  # every unfinished fixture run "fell"
+
+
+def test_side_by_side_differences_are_paired(built):
+    """The comparison table's differences are generalist minus the other driver on the same test tracks."""
+    from racingmania.report.analysis import analyze
+    from racingmania.report.collect import ReportPaths, collect
+    results, out, _ = built
+    an = analyze(collect(ReportPaths.resolve(results, out)))
+    by = {c["b"]: c for c in an.cross_checks}
+    assert {"blind", "size-1", "baseline-scripted", "specialist-campaign-01"} <= set(by)
+    gen = [results / f"generalist/seed{k}/eval_test.csv" for k in (1, 2)]
+    for col, key in (("score", "sws_diff"), ("finished", "finish_diff")):
+        g = np.mean([_csv_mean(p, col) for p in gen])
+        assert by["blind"][key] == pytest.approx(g - _csv_mean(results / "blind/seed1/eval_test.csv", col))
+        assert by["blind"][key + "_lo"] <= by["blind"][key] <= by["blind"][key + "_hi"]
+    block = (out / "reports" / "readme_results.md").read_text(encoding="utf-8")
+    assert "| Generalist vs |" in block and "SWS difference [95 % CI]" in block
+
+
+def _write_io_demo(results: Path, steps: int = 40):
+    """A small synthetic demo file in the format of scripts/15_io_example.py, plus the replays it refers to."""
+    rng = np.random.default_rng(0)
+    rows = [{"t": round(0.05 * i, 2), "s": 3.0 * i, "speed": 10.0 + i, "window": rng.normal(0, 20, (20, 3)).round(2).tolist(),
+             "p_steer": [0.2, 0.5, 0.3], "p_pedal": [0.7, 0.2, 0.1], "action": [1, 0], "scripted": [1, 0 if i % 2 else 2]}
+            for i in range(steps)]
+    demo = {"run": "generalist/seed1", "track": "campaign-01", "dt_step": 0.05, "window_k": 20, "stride_m": 6, "scored": False,
+            "official": {"finished": 1, "ticks": 5 * steps, "end": "finished"},
+            "reference_runs": [{"label": "scripted driver", "run": "baselines/scripted/seed0", "role": "reference"}], "steps": rows}
+    d = results / "demos" / "io-example"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "generalist-seed1_campaign-01.json").write_text(json.dumps(demo), encoding="utf-8")
+    for rid, v in (("generalist/seed1", 2.0), ("baselines/scripted/seed0", 1.0)):
+        states = [[v * i, 0.0, 0.0, 0, 0, 0, 1, 0.0] for i in range(steps)]
+        (results / rid / "replays").mkdir(parents=True, exist_ok=True)
+        (results / rid / "replays" / "campaign-01.json").write_text(json.dumps({"states": states}), encoding="utf-8")
+
+
+def test_io_example_figure(tmp_path):
+    """With a demo file the input/output figure is drawn; key agreement is reported in its caption."""
+    from racingmania.report import figures
+    from racingmania.report.collect import ReportPaths, collect
+    results = tmp_path / "results"
+    make_fixture(results)
+    _write_io_demo(results)
+    res = collect(ReportPaths.resolve(results, tmp_path / "out"))
+    assert res.io_example and res.io_example["track"] == "campaign-01"
+    f = figures.io_example(res, tmp_path / "figs")
+    assert (tmp_path / "figs" / f["png"]).exists()
+    assert "same keys as the scripted driver on 50.0 % of the 40 steps" in f["caption"]
 
 
 def test_hypotheses_follow_preregistration(built):

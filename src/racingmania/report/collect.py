@@ -108,6 +108,7 @@ class Results:
     matrix: list = field(default_factory=list)  # flattened configs/run_matrix.yaml
     paused: dict | None = None  # configs/run_matrix.yaml "paused": {date, note} while training is paused
     score_mismatches: int = 0  # rows whose score column disagrees with finished * ref / ticks
+    io_example: dict | None = None  # results/demos/io-example/*.json: one recorded run's inputs and outputs (scripts/15)
 
     def run(self, rid: str) -> dict | None:
         return next((r for r in self.runs if r["rid"] == rid), None)
@@ -300,6 +301,8 @@ def collect(paths: ReportPaths) -> Results:
     vpath = paths.repo / "web" / "assets" / "vehicle.json"
     res.vehicle = (_json(vpath) or {}) if vpath.exists() else {}
     res.features = load_features(paths.results, paths.repo)
+    demos = sorted((paths.results / "demos" / "io-example").glob("*.json"))
+    res.io_example = _json(demos[0]) if demos else None
     log.info("collected %d runs (%d with evaluations), %d queued matrix entries, %d track-set summaries",
              len(res.runs), len(res.evals), len(res.queued), len(res.track_sets))
     return res
