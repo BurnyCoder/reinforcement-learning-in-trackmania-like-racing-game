@@ -241,7 +241,7 @@ def summary(res, an, figs) -> str:
 # ----------------------------------------------------------------------------- README blocks
 def readme_block(res, an, figs) -> str:
     """The RESULTS block: headline sentences, better/worse in plain words, the main and side-by-side tables, the
-    hypotheses and the result figures, ending with one concrete input and output of the generalist."""
+    hypotheses and the result figures, ending with one concrete input and output of a trained policy."""
     sets = [x for x in ["test", "oor", "campaign", "val", "train_sample"] if any(x in d for d in an.summaries.values())]
     total = len(res.runs) + len(res.queued)
     evaluated = sum(1 for r in res.runs if r["status"] == "evaluated")
@@ -267,8 +267,10 @@ def readme_block(res, an, figs) -> str:
     if curves:
         parts += ["**Training curves (reward and finish rate during training) of the generalist:**", _fig_md(curves, "reports/figures/")]
     if figs.get("io_example"):
-        parts += ["**One concrete input and output:** what the generalist sees, which keys it chooses, and what the scripted "
-                  "driver would press in the same state.", _fig_md(figs["io_example"], "reports/figures/")]
+        rid = res.io_example["run"]
+        who = (res.run(rid) or {}).get("label", rid)
+        parts += [f"**One concrete input and output:** what `{rid}` ({who}) sees, which keys it chooses, and what the "
+                  "scripted driver would press in the same state.", _fig_md(figs["io_example"], "reports/figures/")]
     return "\n\n".join(parts) + "\n"
 
 

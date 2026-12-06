@@ -80,8 +80,9 @@ def _score_chart(ax, an, s: str, fontsize: float):
                     textcoords="offset points", va="center", fontsize=fontsize * 0.85, color=INK2)
     ax.set_yticks(range(len(rows)), [r[0] for r in rows], fontsize=fontsize)
     ax.axvline(1.0, color=INK, lw=1.0)
-    ax.annotate("scripted driver = 1.0", (1.0, len(rows) - 0.5), xytext=(4, 0), textcoords="offset points", fontsize=fontsize * 0.8,
-                color=INK2)
+    ax.set_ylim(-0.6, len(rows) + 0.1)  # headroom above the top row for the reference line's label
+    ax.annotate("scripted driver = 1.0", (1.0, len(rows) - 0.35), xytext=(4, 0), textcoords="offset points", va="center",
+                fontsize=fontsize * 0.8, color=INK2)
     ax.set_xlim(0, max(1.6, max(r[1]["sws_hi"] for r in rows if r[1]["sws_hi"] == r[1]["sws_hi"]) * 1.12))
     ax.set_xlabel("success-weighted speed on unseen test tracks (SWS, 95 % CI)", fontsize=fontsize * 0.9)
     ax.tick_params(axis="x", labelsize=fontsize * 0.85)

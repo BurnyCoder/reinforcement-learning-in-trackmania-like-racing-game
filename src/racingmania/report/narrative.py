@@ -153,9 +153,11 @@ def highlights(an) -> tuple[list[str], list[str], str]:
     g = an.summary("generalist", s) if s else None
     if not g:
         return works, fails, "No trained agent has test results yet."
+    ref = an.summary("baseline-scripted", s)
     works.append(f"On {_set_phrase(s, g['n_tracks'])} the generalist finished {pct(g['finish'])} (95 % CI {pct(g['finish_lo'])} "
-                 f"to {pct(g['finish_hi'])}) with a success-weighted speed (SWS) of {ci(g['sws'], g['sws_lo'], g['sws_hi'])}; the "
-                 "scripted driver scores 1.0 by construction."
+                 f"to {pct(g['finish_hi'])}) with a success-weighted speed (SWS) of {ci(g['sws'], g['sws_lo'], g['sws_hi'])}; 1.0 "
+                 "means the scripted driver's reference time on every track"
+                 + (f" (the scripted driver itself scores {ref['sws']:.3f} in its official evaluation)." if ref else ".")
                  + (f" Where it finishes, it needs {g['time_ratio_finished']:.2f} times the scripted driver's time."
                     if g["time_ratio_finished"] == g["time_ratio_finished"] else ""))
     camp = an.summary("generalist", "campaign")
@@ -191,18 +193,28 @@ def highlights(an) -> tuple[list[str], list[str], str]:
         v = tight["tight_turns"]
         fails.append(f"On out-of-range tracks with tighter turns than any training track it finished only {pct(v['rate'])} "
                      f"(95 % CI {pct(v['lo'])} to {pct(v['hi'])}, {v['n_tracks']} tracks), against {pct(g['finish'])} on the test tracks.")
-    one = an.summary("size-1", s)
+    one, own = an.summary("size-1", s), an.summary("size-1", "train_own")
     if one:
-        fails.append(f"Trained on a single generated track instead of the whole pool, the same recipe finished {pct(one['finish'])} "
-                     f"of the unseen test tracks ({_seeds(one['n_seeds'])}), against {pct(g['finish'])} for the generalist.")
-    spec = {k: [an.summary(c["key"], s)["finish"] for c in an.configs if c["experiment"] == k and not c["pilot"]
-                and an.summary(c["key"], s)] for k in ("specialist", "specialist-finetune")}
-    if spec["specialist"]:
-        fails.append(f"Specialists trained on one hand-made track each finished {_range(spec['specialist'])} of the unseen test tracks "
-                     f"({len(spec['specialist'])} runs).")
-    if spec["specialist-finetune"]:
-        fails.append(f"Fine-tuning the generalist on one hand-made track lowered its finish rate on the unseen test tracks from "
-                     f"{pct(g['finish'])} to {_range(spec['specialist-finetune'])} ({len(spec['specialist-finetune'])} runs).")
+        fast = (f" finishes its own training track in {own['time_ratio_finished']:.2f} times the scripted driver's time but"
+                if own and own["finish"] == 1 and own["time_ratio_finished"] == own["time_ratio_finished"] else "")
+        fails.append(f"Trained on a single generated track instead of the whole pool, the same recipe{fast} finished "
+                     f"{pct(one['finish'])} of the unseen test tracks ({_seeds(one['n_seeds'])}), against {pct(g['finish'])} for the "
+                     "generalist.")
+    specs = [an.summary(c["key"], s) for c in an.configs if c["experiment"] == "specialist" and not c["pilot"]]
+    specs = [x for x in specs if x]
+    if specs:
+        fell = [x["fell_share_unfinished"] for x in specs if x["n_unfinished"]]
+        fails.append(f"Specialists trained on one hand-made track each finished {_range([x['finish'] for x in specs])} of the "
+                     f"unseen test tracks ({len(specs)} runs)"
+                     + (f"; {_range(fell)} of the runs they did not finish ended by falling off the road." if fell else "."))
+    spec = {"specialist-finetune": [an.summary(c["key"], s)["finish"] for c in an.configs
+                                    if c["experiment"] == "specialist-finetune" and not c["pilot"] and an.summary(c["key"], s)]}
+    ft = spec["specialist-finetune"]
+    if ft:
+        verb = "lowered" if max(ft) < g["finish"] else "raised" if min(ft) > g["finish"] else "changed"
+        to = pct(ft[0]) if len(set(ft)) == 1 else f"between {pct(min(ft))} and {pct(max(ft))}"
+        fails.append(f"Fine-tuning the generalist on one hand-made track {verb} its finish rate on the unseen test tracks from "
+                     f"{pct(g['finish'])} to {to} ({len(ft)} runs).")
     trained = [an.summary(c["key"], s)["n_seeds"] for c in an.configs if not c["key"].startswith("baseline-") and an.summary(c["key"], s)]
     seeds = (f"{_seeds(max(trained))} per trained configuration" if min(trained) == max(trained)
              else f"{min(trained)} to {max(trained)} seeds per trained configuration")

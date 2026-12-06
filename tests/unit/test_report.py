@@ -26,7 +26,7 @@ from racingmania.report.pdf import build_pdf
 EVAL_COLS = ["track", "finished", "ticks", "time", "ref_ticks", "score", "end", "progress", "max_speed", "flag_overspeed",
              "max_coast_energy_gain", "flag_energy_gain"]
 SETS = {"test": ("test", 2_000_000, 60), "val": ("val", 1_000_000, 30), "train_sample": ("train", 0, 40),
-        "oor": ("oor", 3_000_000, 20)}
+        "oor": ("oor", 3_000_000, 20), "train_own": ("train", 0, 1)}
 CAMPAIGN = [f"campaign-0{i}" for i in range(1, 6)]
 # (finish probability, mean speed factor = ref/agent time) per experiment
 QUALITY = {"generalist": (0.8, 1.05), "blind": (0.5, 0.9), "size-1": (0.25, 0.85), "specialist": (0.3, 0.9),
@@ -104,6 +104,7 @@ def make_fixture(results: Path):
     _run(results, "generalist/seed2", "generalist", 2, full, "6-seed-sensitivity")
     _run(results, "blind/seed1", "blind", 1, full, "2-single-seed")
     _run(results, "size-1/seed1", "size-1", 1, ["test", "val"], "2-single-seed", n_train=1)
+    _write_eval(results / "size-1/seed1/eval_train_own.csv", "size-1", 1, "train_own", own_track="train-0")  # its one track
     _run(results, "specialist-campaign-01/seed0", "specialist", 0, ["campaign", "val"], "1-first-models", track="campaign-01", n_train=1)
     _run(results, "specialist-campaign-01/seed1", "specialist", 1, ["campaign", "test"], "2-single-seed", track="campaign-01", n_train=1)
     for name, seeds in (("scripted", [0]), ("random", [0, 1]), ("untrained", [0, 1])):
@@ -223,6 +224,9 @@ def test_highlights_numbers_match_csvs(built):
     assert f"{100 * fin:.1f} %" in hl and f"{sws:.3f} [" in hl
     assert f"{100 * _csv_mean(results / 'size-1/seed1/eval_test.csv', 'finished'):.1f} %" in hl
     assert "100.0 % of the runs it did not finish ended by falling" in hl  # every unfinished fixture run "fell"
+    own = _csv_mean(results / "size-1/seed1/eval_train_own.csv", "score")  # one finished track: SWS = 1 / time ratio
+    assert f"finishes its own training track in {1 / own:.2f} times the scripted driver's time" in hl
+    assert "100.0 % of the runs they did not finish ended by falling" in hl
 
 
 def test_side_by_side_differences_are_paired(built):
@@ -271,7 +275,19 @@ def test_io_example_figure(tmp_path):
     assert res.io_example and res.io_example["track"] == "campaign-01"
     f = figures.io_example(res, tmp_path / "figs")
     assert (tmp_path / "figs" / f["png"]).exists()
-    assert "same keys as the scripted driver on 50.0 % of the 40 steps" in f["caption"]
+    # Fixture: same steering key on every step, scripted pedal alternates gas/brake (agrees on half the steps).
+    assert ("same steering key as the scripted driver on 100.0 % and the same pedal key on 50.0 % of the 40 steps "
+            "(both keys on 50.0 %)") in f["caption"]
+    assert "would brake on 50.0 % of the steps" in f["caption"]
+
+
+def test_replay_trace_last_partial_step(tmp_path):
+    """The last agent step of a finished run is cut short at the finish tick; its speed uses its real duration."""
+    from racingmania.report.figures import _replay_trace
+    p = tmp_path / "r.json"
+    p.write_text(json.dumps({"states": [[0, 0, 0], [1, 0, 0], [2, 0, 0], [2.4, 0, 0]], "finished": 1, "time": 0.12}), encoding="utf-8")
+    dist, speed, finished = _replay_trace(p, 0.05)
+    assert dist == pytest.approx([0, 1, 2, 2.4]) and speed == pytest.approx([0, 20, 20, 20]) and finished == 1
 
 
 def test_hypotheses_follow_preregistration(built):
