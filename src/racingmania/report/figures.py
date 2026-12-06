@@ -304,9 +304,117 @@ def seed_spread(an, out: Path) -> dict | None:
                  "bootstrap interval, for every configuration with at least two seeds.")
 
 
+# ----------------------------------------------------------------------------- one concrete input and output
+STEER_KEYS, PEDAL_KEYS = ["left", "none", "right"], ["gas", "coast", "brake"]  # action = steer * 3 + pedal (env/vec_env.py)
+
+
+def _replay_trace(path: Path, dt: float):
+    """Distance driven and speed per agent step from a replay (states[k] = state after k agent steps).
+
+    A run ends on the tick it finishes or falls, usually inside an agent step, so the last step is shorter than ``dt``;
+    its real duration is the replay's ``time`` minus the full steps before it.
+    """
+    import json
+    d = json.loads(path.read_text(encoding="utf-8"))
+    pos = np.array([s[:3] for s in d["states"]], float)
+    step = np.linalg.norm(np.diff(pos, axis=0), axis=1)
+    dur = np.full(len(step), dt)
+    if d.get("time") and len(step):
+        last = d["time"] - (len(step) - 1) * dt
+        dur[-1] = last if 0 < last <= dt + 1e-9 else dt
+    return np.concatenate([[0.0], np.cumsum(step)]), np.concatenate([[0.0], step / dur]), d.get("finished")
+
+
+def io_example(res, out: Path) -> dict | None:
+    """What one trained policy sees and does at three fixed moments, against the scripted driver in the same state."""
+    demo = res.io_example
+    if not demo or not demo.get("steps"):
+        return None
+    steps, dt = demo["steps"], demo["dt_step"]
+    picks = [round(f * (len(steps) - 1)) for f in (0.25, 0.5, 0.75)]  # fixed rule, not chosen by eye
+    fig = plt.figure(figsize=(12.5, 7.2))
+    gs = fig.add_gridspec(2, 6, height_ratios=[1.25, 1.0], width_ratios=[1, 1.15] * 3, hspace=0.45, wspace=0.45)
+    method, ref = CAT_STYLE["method"][0], CAT_STYLE["reference"][0]
+    for j, i in enumerate(picks):
+        st = steps[i]
+        w = np.array(st["window"], float)  # car frame: x ahead, y up, z right (metres)
+        ax = fig.add_subplot(gs[0, 2 * j])
+        ax.plot(w[:, 2], w[:, 0], "-o", color=INK2, ms=3, lw=0.8)
+        ax.plot([0], [0], marker="^", color=method, ms=10, ls="")
+        ax.update_datalim([[-15.0, -5.0], [15.0, 20.0]])  # at least 30 m wide and 25 m tall around the car
+        ax.margins(0.08)
+        ax.set_aspect("equal", adjustable="datalim")  # metres the same on both axes; limits follow the data
+        ax.set_xlabel("right of the car (m)"); ax.set_ylabel("ahead (m)") if j == 0 else None
+        ax.set_title(f"t = {st['t']:.1f} s, {st['speed']:.1f} m/s", loc="left", fontsize=9)
+        bx = fig.add_subplot(gs[0, 2 * j + 1])
+        probs = list(st["p_steer"]) + list(st["p_pedal"])
+        chosen = {st["action"][0], 3 + st["action"][1]}
+        script = {st["scripted"][0], 3 + st["scripted"][1]}
+        bx.bar(range(6), probs, color=[method if k in chosen else "#bcd3ee" for k in range(6)], edgecolor=method, lw=0.8)
+        for k in script:
+            bx.plot(k, min(1.0, probs[k]) + 0.06, marker="v", color=ref, ms=7, ls="")
+        bx.set_xticks(range(6), STEER_KEYS + PEDAL_KEYS, rotation=60, fontsize=7)
+        bx.axvline(2.5, color=AXIS, lw=0.8)
+        bx.set_ylim(0, 1.15); bx.set_ylabel("probability") if j == 0 else None
+        bx.set_title("steer | pedal", loc="left", fontsize=8)
+    lx = fig.add_subplot(gs[1, :])
+    runs = [{"label": demo["run"] + " (this run)", "run": demo["run"], "role": "method"}] + list(demo.get("reference_runs", []))
+    self_dist = None
+    for r in runs:
+        path = res.paths.results / r["run"] / "replays" / f"{demo['track']}.json"
+        if not path.exists():
+            continue
+        dist, speed, finished = _replay_trace(path, dt)
+        colour, marker = CAT_STYLE.get(r["role"], CAT_STYLE["other"])
+        lx.plot(dist, speed, color=colour, lw=1.4, label=r["label"])
+        if finished is not None and not finished:
+            lx.plot(dist[-1], speed[-1], marker="x", color=colour, ms=9, ls="")
+            lx.annotate("did not finish", (dist[-1], speed[-1]), xytext=(5, 5), textcoords="offset points", fontsize=7, color=colour)
+        if r["run"] == demo["run"]:
+            self_dist = dist
+    if self_dist is not None:
+        for j, i in enumerate(picks):
+            if i < len(self_dist):
+                lx.axvline(self_dist[i], color=AXIS, lw=0.8, ls="--")
+                lx.annotate(f"moment {j + 1}", (self_dist[i], 0), xytext=(3, 3), textcoords="offset points", fontsize=7, color=INK2)
+    lx.set_xlim(left=0); lx.set_ylim(bottom=0)
+    lx.set_xlabel("distance driven (m)"); lx.set_ylabel("speed (m/s)")
+    lx.set_title(f"Speed along {demo['track']} in the official evaluation runs", loc="left")
+    lx.legend(loc="upper left", bbox_to_anchor=(1.0, 1.0), fontsize=7)
+    act, scr = np.array([s["action"] for s in steps]), np.array([s["scripted"] for s in steps])
+    agree_steer, agree_pedal = float(np.mean(act[:, 0] == scr[:, 0])), float(np.mean(act[:, 1] == scr[:, 1]))
+    agree, brake = float(np.mean((act == scr).all(1))), float(np.mean(scr[:, 1] == 2))
+    same = " It reproduces the official run tick for tick." if demo.get("matches_official") else ""
+    return _save(fig, out, "io_example",
+                 f"One concrete input and output: {demo['run']} on {demo['track']}, re-run through the evaluator with its inputs "
+                 f"and outputs recorded (a demonstration, not a scored run).{same} Top: at 25 %, 50 % and 75 % of the run, the "
+                 f"{demo['window_k']} centreline points it sees ahead in its own frame (input; one every {demo['stride_m']} m, the "
+                 "car is the triangle) and its probabilities for the three steering and three pedal keys (output; filled bars = "
+                 "the keys it takes, triangles = the keys the scripted driver would press in the same state). Bottom: speed "
+                 "against distance driven, from the official replays. Over the whole run it pressed the same steering key as "
+                 f"the scripted driver on {pct_text(agree_steer)} and the same pedal key on {pct_text(agree_pedal)} of the "
+                 f"{len(steps)} steps (both keys on {pct_text(agree)}). Low agreement is expected: in these states the scripted "
+                 f"driver would brake on {pct_text(brake)} of the steps, because the policy drives faster than the scripted "
+                 "driver's speed profile, and a key only turns the front wheels towards its side at a limited rate, so "
+                 "different keys can give the same steering (with the wheels turned well to the right, left and none "
+                 "straighten them equally, and the scripted driver then reports left). The scripted driver is a reference, "
+                 "not ground truth: the trained policy is faster.")
+
+
+def pct_text(x: float) -> str:
+    return f"{100 * x:.1f} %"
+
+
 def make_all(res, an, out: Path) -> dict:
     """Draw every figure whose data exist; returns name -> {png, svg, caption} (curves under 'curves')."""
     figs = {"curves": training_curves(res, an, out)}
+    try:
+        f = io_example(res, out)
+    except Exception:  # a broken figure must not stop the rest of the report
+        log.exception("figure io_example failed")
+        f = None
+    if f:
+        figs["io_example"] = f
     for name, fn in [("sws_by_method", sws_by_method), ("training_set_size", size_curve), ("finish_by_feature", feature_figure),
                      ("specialists_campaign", specialist_figure), ("seed_spread", seed_spread)]:
         try:

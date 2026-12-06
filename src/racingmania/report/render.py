@@ -7,8 +7,8 @@ to optional notes files (``reports/notes/<group>.md``, ``reports/notes/<experime
 analysis.
 
 Global context: the outputs are reports/summary.md, reports/experiments/<group>.md,
-reports/readme_results.md (also spliced into README.md between the RESULTS markers, if present)
-and paper/paper.md from the Jinja2 template paper/paper.md.j2.
+reports/readme_results.md (the RESULTS block), the README.md blocks between the HIGHLIGHTS, RESULTS and TODO
+markers (if present), and paper/paper.md from the Jinja2 template paper/paper.md.j2.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from . import taxonomy as tx
 log = get_logger(__name__)
 REPO_URL = "https://github.com/BurnyCoder/reinforcement-learning-in-trackmania-like-racing-game"
 HF_RESULTS_REPO = "BurnyCoder/racingmania-results"  # the results dataset (publish.publish_results_dataset)
-MARK_START, MARK_END = "<!-- RESULTS:START -->", "<!-- RESULTS:END -->"
+README_BLOCKS = ("HIGHLIGHTS", "RESULTS", "TODO")  # generated README parts, each between <!-- NAME:START/END --> markers
 
 # Methodology of each experiment group: design only (what is trained, on what, compared with what).
 GROUP_METHODS = {
@@ -238,9 +238,10 @@ def summary(res, an, figs) -> str:
     return "\n\n".join(parts) + "\n"
 
 
-# ----------------------------------------------------------------------------- README block
+# ----------------------------------------------------------------------------- README blocks
 def readme_block(res, an, figs) -> str:
-    s = an.primary_set
+    """The RESULTS block: headline sentences, better/worse in plain words, the main and side-by-side tables, the
+    hypotheses and the result figures, ending with one concrete input and output of a trained policy."""
     sets = [x for x in ["test", "oor", "campaign", "val", "train_sample"] if any(x in d for d in an.summaries.values())]
     total = len(res.runs) + len(res.queued)
     evaluated = sum(1 for r in res.runs if r["status"] == "evaluated")
@@ -249,28 +250,74 @@ def readme_block(res, an, figs) -> str:
              + (f" Training was paused on {res.paused['date']}; the remaining runs are postponed." if res.paused else "")
              + " Full tables: [`reports/summary.md`](reports/summary.md)._",
              "\n".join(f"- {x}" for x in narrative.headline(an))]
+    plain = narrative.comparisons_plain(an)
+    if plain:
+        parts += ["**Where the generalist is better or worse, in plain words** (paired on the same test tracks; \"no "
+                  "detectable difference\" means the 95 % interval includes 0):", "\n".join(f"- {x}" for x in plain)]
     if an.summaries:
         parts += ["**Main evaluation table** (SWS = success-weighted speed, 1.0 = as fast as the scripted driver on every "
                   "track; 95 % two-level bootstrap intervals over seeds and tracks):", T.eval_table(an, sets=sets)]
+    if an.cross_checks:
+        parts += ["**Side by side: the generalist against each baseline, control, ablation and specialist**", T.cross_check_table(an)]
     parts += ["**Preregistered hypotheses:**", T.hypothesis_table(an)]
-    if figs.get("sws_by_method"):
-        parts.append(f"![{figs['sws_by_method']['caption']}](reports/figures/{figs['sws_by_method']['png']})")
+    for key in ("sws_by_method", "specialists_campaign", "training_set_size", "finish_by_feature"):
+        if figs.get(key):
+            parts.append(_fig_md(figs[key], "reports/figures/"))
+    curves = figs.get("curves", {}).get("generalist")
+    if curves:
+        parts += ["**Training curves (reward and finish rate during training) of the generalist:**", _fig_md(curves, "reports/figures/")]
+    if figs.get("io_example"):
+        rid = res.io_example["run"]
+        who = (res.run(rid) or {}).get("label", rid)
+        parts += [f"**One concrete input and output:** what `{rid}` ({who}) sees, which keys it chooses, and what the "
+                  "scripted driver would press in the same state.", _fig_md(figs["io_example"], "reports/figures/")]
     return "\n\n".join(parts) + "\n"
 
 
-def splice_readme(readme: Path, block: str) -> bool:
-    """Replace the text between the RESULTS markers of README.md; returns False if the markers are absent."""
+def readme_highlights(an) -> str:
+    """The HIGHLIGHTS block at the top of the README: what works and what does not, then how preliminary it is."""
+    works, fails, caveat = narrative.highlights(an)
+    parts = []
+    if works:
+        parts += ["**What works**", "\n".join(f"- {x}" for x in works)]
+    if fails:
+        parts += ["**What does not work**", "\n".join(f"- {x}" for x in fails)]
+    parts.append(f"_{caveat} Generated from `results/` by `scripts/07_make_report.py` on {date.today().isoformat()}; "
+                 "all numbers and tables: [Results](#results)._")
+    return "\n\n".join(parts) + "\n"
+
+
+def readme_todo(res, an) -> str:
+    """The TODO block: the runs of the run matrix that are not evaluated yet, per phase."""
+    items = narrative.todo(res, an)
+    return ("\n".join(items) if items else "- [x] Every run of the run matrix is evaluated.") + "\n"
+
+
+def readme_blocks(res, an, figs) -> dict[str, str]:
+    """Every generated README block, by marker name (README_BLOCKS)."""
+    return {"HIGHLIGHTS": readme_highlights(an), "RESULTS": readme_block(res, an, figs), "TODO": readme_todo(res, an)}
+
+
+def markers(name: str) -> tuple[str, str]:
+    return f"<!-- {name}:START -->", f"<!-- {name}:END -->"
+
+
+def splice_readme(readme: Path, blocks: dict[str, str]) -> dict[str, bool]:
+    """Replace the text between each block's markers in README.md; returns, per block, whether its markers were found."""
+    done = {name: False for name in blocks}
     if not readme.exists():
-        return False
+        return done
     raw = readme.read_bytes().decode("utf-8")  # raw, so CRLF in the working copy is seen and normalised
     text = raw.replace("\r\n", "\n")
-    if MARK_START not in text or MARK_END not in text:
-        return False
-    new = re.sub(re.escape(MARK_START) + r".*?" + re.escape(MARK_END), lambda m: f"{MARK_START}\n{block}\n{MARK_END}", text,
-                 count=1, flags=re.S)
-    if new != raw:  # only the text between the markers changes; LF endings as in .gitattributes
-        readme.write_text(new, encoding="utf-8", newline="\n")
-    return True
+    for name, block in blocks.items():
+        a, b = markers(name)
+        if a not in text or b not in text:
+            continue
+        text = re.sub(re.escape(a) + r".*?" + re.escape(b), lambda m: f"{a}\n{block}\n{b}", text, count=1, flags=re.S)
+        done[name] = True
+    if text != raw:  # only the text between the markers changes; LF endings as in .gitattributes
+        readme.write_text(text, encoding="utf-8", newline="\n")
+    return done
 
 
 # ----------------------------------------------------------------------------- paper

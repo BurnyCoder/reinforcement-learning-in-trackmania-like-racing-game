@@ -119,7 +119,11 @@ def summarise_config(res, cfg: dict, s: str) -> dict | None:
     seeds = [res.run(r)["seed"] for r in rids]
     flags_o = sum(int(sum(x.get("flag_overspeed", 0) or 0 for x in res.evals[r][s])) for r in rids)
     flags_e = sum(int(sum(x.get("flag_energy_gain", 0) or 0 for x in res.evals[r][s])) for r in rids)
+    # How the unfinished runs ended (evaluator end reasons: fell, airborne, stalled, timeout), on the same tracks.
+    kept = set(tracks)
+    ends = [x.get("end") for r in rids for x in res.evals[r][s] if x["track"] in kept and not x["finished"]]
     return {"set": s, "sws": sws_ci.estimate, "sws_lo": sws_ci.lo, "sws_hi": sws_ci.hi,
+            "n_unfinished": len(ends), "fell_share_unfinished": ends.count("fell") / len(ends) if ends else math.nan,
             "finish": fin_ci.estimate, "finish_lo": fin_ci.lo, "finish_hi": fin_ci.hi,
             "n_seeds": len(rids), "n_tracks": len(tracks), "iqm": stats.iqm(S),
             "time_ratio_finished": float((ticks[fin_mask] / ref[fin_mask]).mean()) if fin_mask.any() else math.nan,
@@ -265,13 +269,23 @@ def h2_related(res, an) -> dict | None:
             "spec_finish_min": min(fins), "spec_finish_max": max(fins), "spec_sws_max": max(s["sws"] for _, s in spec)}
 
 
+CROSS_CHECK_OTHERS = ("baseline-scripted", "blind", "size-1", "pqn", "baseline-untrained", "baseline-random")
+
+
 def cross_checks(res, an: Analysis, s: str) -> list[dict]:
-    """IQM, probability of improvement and the time ratio on tracks both agents finish, generalist vs others."""
+    """Generalist vs every baseline, control, ablation and specialist on the same tracks of set ``s``.
+
+    Per comparison: the paired SWS and finish-rate differences (generalist minus other) with the two-level
+    bootstrap interval of ``stats.bootstrap_diff`` (one track resample shared by both agents), IQM,
+    probability of improvement (Agarwal et al. 2021) and the time ratio on tracks both agents finish.
+    """
     g = an.config("generalist")
     out = []
     if not g or not g["rids"]:
         return out
-    for other in ("size-1", "blind", "pqn", "baseline-scripted", "baseline-random", "baseline-untrained"):
+    specialists = [c["key"] for c in an.configs
+                   if c["experiment"] in ("specialist", "specialist-finetune") and not c["pilot"]]
+    for other in (*CROSS_CHECK_OTHERS, *specialists):
         o = an.config(other)
         if not o or not o["rids"]:
             continue
@@ -286,7 +300,10 @@ def cross_checks(res, an: Analysis, s: str) -> list[dict]:
         TB, _, _ = matrix(res, rb, s, "ticks", tracks)
         both = (FA.min(0) > 0) & (FB.min(0) > 0)  # tracks every seed of both agents finished
         ratio = float((TA[:, both].mean(0) / TB[:, both].mean(0)).mean()) if both.any() else math.nan
-        out.append({"a": "generalist", "b": other, "label_b": o["label"], "set": s, "n_tracks": len(tracks),
+        d_sws, d_fin = stats.bootstrap_diff(A, B), stats.bootstrap_diff(FA, FB)
+        out.append({"a": "generalist", "b": other, "label_b": o["label"], "category_b": o["category"], "set": s,
+                    "n_tracks": len(tracks), "sws_diff": d_sws.estimate, "sws_diff_lo": d_sws.lo, "sws_diff_hi": d_sws.hi,
+                    "finish_diff": d_fin.estimate, "finish_diff_lo": d_fin.lo, "finish_diff_hi": d_fin.hi,
                     "seeds_a": len(ra), "seeds_b": len(rb), "iqm_a": stats.iqm(A), "iqm_b": stats.iqm(B),
                     "prob_improvement": stats.probability_of_improvement(A, B),
                     "time_ratio_both_finished": ratio, "n_both_finished": int(both.sum())})
