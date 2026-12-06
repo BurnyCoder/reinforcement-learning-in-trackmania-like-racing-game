@@ -70,21 +70,22 @@ def _rows(an, s: str) -> list[tuple[str, dict, str]]:
 
 
 def _score_chart(ax, an, s: str, fontsize: float):
-    """Test SWS with 95 % intervals per configuration; the scripted driver's 1.0 as a reference line."""
+    """Test SWS with 95 % intervals and the finish rate per configuration; the scripted driver's 1.0 as a reference line."""
     rows = _rows(an, s)[::-1]
     for i, (label, v, cat) in enumerate(rows):
         colour, marker = CAT_STYLE.get(cat, CAT_STYLE["other"])
         ax.errorbar(v["sws"], i, xerr=_err(v["sws"], v["sws_lo"], v["sws_hi"]), fmt=marker, color=colour, ms=fontsize * 0.7,
                     capsize=3, lw=1.5)
-        ax.annotate(f"{v['sws']:.2f}", (v["sws_hi"] if v["sws_hi"] == v["sws_hi"] else v["sws"], i), xytext=(6, 0),
-                    textcoords="offset points", va="center", fontsize=fontsize * 0.85, color=INK2)
+        ax.annotate(f"{v['sws']:.2f} · {pct(v['finish'])} finished", (v["sws_hi"] if v["sws_hi"] == v["sws_hi"] else v["sws"], i), xytext=(6, 0),
+                    textcoords="offset points", va="center", fontsize=fontsize * 0.85, color=INK2,
+                    bbox=dict(boxstyle="square,pad=0.15", fc=SURFACE, ec="none"), zorder=3)  # the reference line passes behind
     ax.set_yticks(range(len(rows)), [r[0] for r in rows], fontsize=fontsize)
     ax.axvline(1.0, color=INK, lw=1.0)
     ax.set_ylim(-0.6, len(rows) + 0.1)  # headroom above the top row for the reference line's label
     ax.annotate("scripted driver = 1.0", (1.0, len(rows) - 0.35), xytext=(4, 0), textcoords="offset points", va="center",
                 fontsize=fontsize * 0.8, color=INK2)
-    ax.set_xlim(0, max(1.6, max(r[1]["sws_hi"] for r in rows if r[1]["sws_hi"] == r[1]["sws_hi"]) * 1.12))
-    ax.set_xlabel("success-weighted speed on unseen test tracks (SWS, 95 % CI)", fontsize=fontsize * 0.9)
+    ax.set_xlim(0, max(1.8, max(r[1]["sws_hi"] for r in rows if r[1]["sws_hi"] == r[1]["sws_hi"]) * 1.45))  # room for the labels
+    ax.set_xlabel("success-weighted speed on unseen test tracks (SWS, 95 % CI); labels: SWS · finish rate", fontsize=fontsize * 0.9)
     ax.tick_params(axis="x", labelsize=fontsize * 0.85)
     ax.grid(axis="y", visible=False)
 
