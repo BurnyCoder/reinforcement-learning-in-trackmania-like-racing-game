@@ -265,7 +265,8 @@ def readme_block(res, an, figs) -> str:
             parts.append(_fig_md(figs[key], "reports/figures/"))
     curves = figs.get("curves", {}).get("generalist")
     if curves:
-        parts += ["**Training curves (reward and finish rate during training) of the generalist:**", _fig_md(curves, "reports/figures/")]
+        parts += ["**Training curves of the generalist** (episode return and finish rate during training, and validation SWS, "
+                  "against training steps):", _fig_md(curves, "reports/figures/")]
     if figs.get("io_example"):
         rid = res.io_example["run"]
         who = (res.run(rid) or {}).get("label", rid)
