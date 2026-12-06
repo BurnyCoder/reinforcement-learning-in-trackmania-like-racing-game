@@ -108,7 +108,7 @@ With one seed on either side, P(generalist > other) is close to the share of tra
 
 *Finish rate by track feature on the test set: jumps counted per track, banking and height range split into tertiles of that set (ranges in the labels). Mean over seeds and tracks in each bin with 95 % two-level bootstrap intervals. Secondary, descriptive analysis.*
 
-**Training curves (reward and finish rate during training) of the generalist:**
+**Training curves of the generalist** (episode return and finish rate during training, and validation SWS, against training steps):
 
 ![Training curves of Generalist (PPO); one line per seed (seeds 1). Return and finish rate are over training episodes (standing and random starts); validation SWS is the evaluator's score on the validation tracks.](reports/figures/curves_generalist.png)
 
