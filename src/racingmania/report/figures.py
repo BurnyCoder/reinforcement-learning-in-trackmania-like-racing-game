@@ -309,12 +309,20 @@ STEER_KEYS, PEDAL_KEYS = ["left", "none", "right"], ["gas", "coast", "brake"]  #
 
 
 def _replay_trace(path: Path, dt: float):
-    """Distance driven and speed per agent step from a replay (states[k] = state after k agent steps)."""
+    """Distance driven and speed per agent step from a replay (states[k] = state after k agent steps).
+
+    A run ends on the tick it finishes or falls, usually inside an agent step, so the last step is shorter than ``dt``;
+    its real duration is the replay's ``time`` minus the full steps before it.
+    """
     import json
     d = json.loads(path.read_text(encoding="utf-8"))
     pos = np.array([s[:3] for s in d["states"]], float)
     step = np.linalg.norm(np.diff(pos, axis=0), axis=1)
-    return np.concatenate([[0.0], np.cumsum(step)]), np.concatenate([[0.0], step / dt]), d.get("finished")
+    dur = np.full(len(step), dt)
+    if d.get("time") and len(step):
+        last = d["time"] - (len(step) - 1) * dt
+        dur[-1] = last if 0 < last <= dt + 1e-9 else dt
+    return np.concatenate([[0.0], np.cumsum(step)]), np.concatenate([[0.0], step / dur]), d.get("finished")
 
 
 def io_example(res, out: Path) -> dict | None:
@@ -333,9 +341,9 @@ def io_example(res, out: Path) -> dict | None:
         ax = fig.add_subplot(gs[0, 2 * j])
         ax.plot(w[:, 2], w[:, 0], "-o", color=INK2, ms=3, lw=0.8)
         ax.plot([0], [0], marker="^", color=method, ms=10, ls="")
-        half = max(15.0, float(np.abs(w[:, 2]).max()) * 1.1)
-        ax.set_xlim(-half, half); ax.set_ylim(min(-5.0, float(w[:, 0].min()) - 5), max(float(w[:, 0].max()) + 5, 20.0))
-        ax.set_aspect("equal", adjustable="datalim")
+        ax.update_datalim([[-15.0, -5.0], [15.0, 20.0]])  # at least 30 m wide and 25 m tall around the car
+        ax.margins(0.08)
+        ax.set_aspect("equal", adjustable="datalim")  # metres the same on both axes; limits follow the data
         ax.set_xlabel("right of the car (m)"); ax.set_ylabel("ahead (m)") if j == 0 else None
         ax.set_title(f"t = {st['t']:.1f} s, {st['speed']:.1f} m/s", loc="left", fontsize=9)
         bx = fig.add_subplot(gs[0, 2 * j + 1])
@@ -350,7 +358,7 @@ def io_example(res, out: Path) -> dict | None:
         bx.set_ylim(0, 1.15); bx.set_ylabel("probability") if j == 0 else None
         bx.set_title("steer | pedal", loc="left", fontsize=8)
     lx = fig.add_subplot(gs[1, :])
-    runs = [{"label": demo["run"].split("/")[0] + " (this run)", "run": demo["run"], "role": "method"}] + list(demo.get("reference_runs", []))
+    runs = [{"label": demo["run"] + " (this run)", "run": demo["run"], "role": "method"}] + list(demo.get("reference_runs", []))
     self_dist = None
     for r in runs:
         path = res.paths.results / r["run"] / "replays" / f"{demo['track']}.json"
@@ -373,7 +381,9 @@ def io_example(res, out: Path) -> dict | None:
     lx.set_xlabel("distance driven (m)"); lx.set_ylabel("speed (m/s)")
     lx.set_title(f"Speed along {demo['track']} in the official evaluation runs", loc="left")
     lx.legend(loc="upper left", bbox_to_anchor=(1.0, 1.0), fontsize=7)
-    agree = float(np.mean([s["action"] == s["scripted"] for s in steps]))
+    act, scr = np.array([s["action"] for s in steps]), np.array([s["scripted"] for s in steps])
+    agree_steer, agree_pedal = float(np.mean(act[:, 0] == scr[:, 0])), float(np.mean(act[:, 1] == scr[:, 1]))
+    agree, brake = float(np.mean((act == scr).all(1))), float(np.mean(scr[:, 1] == 2))
     same = " It reproduces the official run tick for tick." if demo.get("matches_official") else ""
     return _save(fig, out, "io_example",
                  f"One concrete input and output: {demo['run']} on {demo['track']}, re-run through the evaluator with its inputs "
@@ -381,9 +391,14 @@ def io_example(res, out: Path) -> dict | None:
                  f"{demo['window_k']} centreline points it sees ahead in its own frame (input; one every {demo['stride_m']} m, the "
                  "car is the triangle) and its probabilities for the three steering and three pedal keys (output; filled bars = "
                  "the keys it takes, triangles = the keys the scripted driver would press in the same state). Bottom: speed "
-                 "against distance driven, from the official replays. Over the whole run it pressed the same keys as the "
-                 f"scripted driver on {pct_text(agree)} of the {len(steps)} steps. The scripted driver is a reference, not "
-                 "ground truth: the trained policy is faster.")
+                 "against distance driven, from the official replays. Over the whole run it pressed the same steering key as "
+                 f"the scripted driver on {pct_text(agree_steer)} and the same pedal key on {pct_text(agree_pedal)} of the "
+                 f"{len(steps)} steps (both keys on {pct_text(agree)}). Low agreement is expected: in these states the scripted "
+                 f"driver would brake on {pct_text(brake)} of the steps, because the policy drives faster than the scripted "
+                 "driver's speed profile, and a key only turns the front wheels towards its side at a limited rate, so "
+                 "different keys can give the same steering (with the wheels turned well to the right, left and none "
+                 "straighten them equally, and the scripted driver then reports left). The scripted driver is a reference, "
+                 "not ground truth: the trained policy is faster.")
 
 
 def pct_text(x: float) -> str:

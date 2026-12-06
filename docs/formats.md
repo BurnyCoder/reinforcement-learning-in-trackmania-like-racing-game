@@ -166,6 +166,24 @@ One ONNX graph per trained model contains the observation function, the frozen o
 
 Other result files: `results/test_access_log.jsonl` (one line per read of a protected set: `time`, `split`, `policy`, `tracks`), `results/parity.json` (port-versus-cannon-es differences from `scripts/parity_report.py`), and `results/tracks/` (per-set summaries, per-track features and the scripted driver's tuning grid).
 
+Demonstrations live in `results/demos/`. They have no `run.json`, so the report does not list them as runs. `untrained-sampled/` holds the untrained network with sampled actions (`scripts/13_sampled_untrained_demo.py`). `io-example/<run>_<track>.json` comes from `scripts/15_io_example.py` and records one official evaluation run's inputs and outputs at every agent step. The report draws the input/output figure `reports/figures/io_example.png` from it. Its fields:
+
+- `run`, `track`: the run and the campaign track it records.
+- `scored`: always false.
+- `dt_step`: seconds per agent step.
+- `window_k`, `stride_m`: the number of look-ahead points and the spacing between them, in metres.
+- `frame`: car frame, x ahead, y up, z right, in metres.
+- `keys`: the key names, in action order.
+- `official`: the run's row of `eval_campaign.csv` (`finished`, `ticks`, `end`).
+- `matches_official`: whether the recorded run ended on the same tick and for the same reason as the official one; the script refuses to write the file otherwise.
+- `reference_runs`: other runs whose official replays of the track are drawn for comparison, as `[{label, run, role}]`.
+- `steps`: one entry per agent step until the run ends, with:
+  - `t` (s), `s` (progress along the road, m) and `speed` (m/s);
+  - `window` (`window_k` points `[x, y, z]` in the car frame, in metres; the observation's look-ahead without its scaling);
+  - `p_steer`, `p_pedal` (the policy's probabilities for the three keys of each head);
+  - `action` (`[steer, pedal]`, the most probable keys, which the evaluator takes);
+  - `scripted` (`[steer, pedal]`, the keys the scripted driver would press in the same state, computed without stepping).
+
 Checkpoints and TensorBoard logs are large and live under `RACINGMANIA_DATA_DIR`. Each run's final checkpoint (`final.pt`) is uploaded to its Hugging Face model repository with `policy.onnx`, `run.json`, the metric CSVs and the evaluation CSVs; resume checkpoints and TensorBoard logs stay local.
 
 ## Video clips (`docs/videos/`)
